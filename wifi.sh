@@ -14,11 +14,13 @@ DRIVER_ARGS=''                # extra 8188eu module parameters, e.g. rtw_power_m
 WIFI_IFACE='wlan0'                                     # station interface the 8188eu driver creates
 DRIVER_NAME='8188eu'                                   # module name as /proc/modules lists it
 DRIVER_PATH='/system/vendor/modules/8188eu.ko'         # RTL8188EUS driver shipped in the firmware
-BASE_DIR='/data/local/wifi'                            # install dir: this script, its log and pid files
+BASE_DIR='/data/local/wifi'                            # install dir: this script and its log
+#? /dev is a tmpfs, so a reboot empties it. A pid file kept across a reboot can name one of this script's own short-lived shells, and start would take that for a running watchdog.
+RUN_DIR='/dev/rigol_wifi'                              # pid files, valid until the next reboot
 SUPPLICANT_DIR="$BASE_DIR/supplicant"                  # wpa_supplicant config and control socket
 SUPPLICANT_CONF="$SUPPLICANT_DIR/wpa_supplicant.conf"  # config generated from the settings
-LOOP_PID_FILE="$BASE_DIR/wifi.pid"                     # pid of the watchdog
-DHCP_PID_FILE="$BASE_DIR/udhcpc.pid"                   # pid of the DHCP client
+LOOP_PID_FILE="$RUN_DIR/wifi.pid"                      # pid of the watchdog
+DHCP_PID_FILE="$RUN_DIR/udhcpc.pid"                    # pid of the DHCP client
 LOG_FILE="$BASE_DIR/wifi.log"                          # event log
 LOG_MAX_BYTES=262144                                   # log size that rotates it to wifi.log.old
 POLL_SECONDS=10                                        # watchdog period
@@ -64,7 +66,7 @@ wifi_find_pids() {
 ## @param $2 Fixed string the process command line must contain.
 ## @return 0 when the process runs, 1 otherwise.
 wifi_read_live_pid() {
-    #? Pid files survive a reboot, so a recorded pid can belong to an unrelated process until the command line confirms it.
+    #? A process that was killed leaves its pid file behind, so a recorded pid can belong to an unrelated process until the command line confirms it.
     #? The calling shell carries this script's command line too, so its own pid and its parent's never count as the recorded process.
     local pid                                                      # pid recorded in the file
     pid="$(cat "$1" 2>/dev/null)"                                  # read the recorded pid
@@ -268,6 +270,7 @@ wifi_run() {
     local pid                                                            # running watchdog
     if pid="$(wifi_read_live_pid "$LOOP_PID_FILE" "${SELF##*/}")"; then  # another watchdog alive
         echo "already running (pid $pid)" >&2                            # report it
+        wifi_log "not started: already running (pid $pid)"               # trace for a detached start, whose output is discarded
         return 1                                                         # leave the running one alone
     fi
 
@@ -276,9 +279,9 @@ wifi_run() {
 
     #- Claim the pid file
     #? umask 077 only covers new files, and a new BASE_DIR would block the wifi user on its way to SUPPLICANT_DIR.
-    mkdir -p "$BASE_DIR"                                                         # state dir for log and pid files
+    mkdir -p "$BASE_DIR" "$RUN_DIR"                                              # homes of the log and the pid files
     chmod 711 "$BASE_DIR"                                                        # wifi user passes through to SUPPLICANT_DIR
-    chmod 600 "$LOG_FILE" "$LOG_FILE.old" "$LOOP_PID_FILE" "$DHCP_PID_FILE" 2>/dev/null  # tighten state files from an older install
+    chmod 600 "$LOG_FILE" "$LOG_FILE.old" 2>/dev/null                            # tighten log files from an older install
     echo "$$" > "$LOOP_PID_FILE"          # mark this watchdog as running
     wifi_log "watchdog started (pid $$)"  # record the start
 
@@ -395,6 +398,7 @@ wifi_cmd_start() {
     local pid                                                            # running watchdog
     if pid="$(wifi_read_live_pid "$LOOP_PID_FILE" "${SELF##*/}")"; then  # watchdog alive
         echo "already running (pid $pid)"                                # report it
+        wifi_log "not started: already running (pid $pid)"               # trace for a boot-time start, whose output is discarded
         return 0                                                         # nothing to do
     fi
 
